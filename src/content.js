@@ -1,7 +1,48 @@
 import { withBitswap } from '@helia/bitswap'
-import { withLibp2p } from '@helia/libp2p'
+import { libp2pRouting } from '@helia/libp2p/light'
 import { unixfs } from '@helia/unixfs'
 import { createHeliaLight } from 'helia'
+
+/**
+ * Helia on top of the node `peer.js` already built, rather than a second one.
+ *
+ * `@helia/libp2p` 1 took a running node; 2 only takes a config and always calls
+ * `createLibp2p` itself. That node would be a second peer with its own identity
+ * and none of what `createPeer` sets up - the scanned connection, the sync
+ * protocols, the relay policy - so bitswap would ask the wrong peer for every
+ * block. This does by hand what version 1 did for a node passed in: expose it as
+ * `helia.libp2p`, route through it, and tie its lifecycle to Helia's.
+ *
+ * Imported from `/light` on purpose: the main entry point loads its default
+ * libp2p config, transports and all, and nothing here uses any of it.
+ *
+ * @template {import('@helia/interface').Helia} H
+ * @param {H} helia
+ * @param {import('@libp2p/interface').Libp2p} node
+ * @returns {H & { libp2p: import('@libp2p/interface').Libp2p }}
+ */
+function withNode (helia, node) {
+  Object.defineProperty(helia, 'libp2p', { configurable: true, enumerable: true, value: node })
+
+  helia.addMixin({
+    name: 'libp2p',
+    async start (helia) {
+      if (!helia.hasRouter('libp2p-router')) {
+        helia.addRouter(libp2pRouting(node))
+      }
+
+      await node.start()
+    },
+    // As version 1 did: stopping Helia stops the node it was given. Nothing
+    // here stops Helia on its own today - the node goes down with `peer.stop()`.
+    async stop () {
+      await node.stop()
+    }
+  })
+
+  // @ts-expect-error libp2p was defined on the object just above
+  return helia
+}
 
 /**
  * Bytes in, address out - and back again over the connection we already have.
@@ -22,7 +63,7 @@ export async function createContent (node, { overCircuits = false } = {}) {
   // why a peer stuck on a relay is served nothing - measured in
   // `bitswap-gate.test.js`. It is an option, not a law, and this exists to be
   // able to say which of the two is being measured.
-  const helia = withBitswap(withLibp2p(createHeliaLight(), node), { runOnLimitedConnections: overCircuits })
+  const helia = withBitswap(withNode(createHeliaLight(), node), { runOnLimitedConnections: overCircuits })
   await helia.start()
 
   const fs = unixfs(helia)

@@ -31,8 +31,9 @@ updates:
         patterns:
           - helia
           - "@helia/*"
-    # Major versions by hand. The first one waiting is @helia/libp2p 1 → 2:
-    # ablage asks for ^1.0.8, while helia itself already uses 2.x.
+    # Major versions by hand. @helia/libp2p 2 was the first: it no longer
+    # takes a running node, so content.js attaches ours itself - a major there
+    # can need a change in that function, not just a new number.
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]

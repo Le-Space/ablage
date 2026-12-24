@@ -69,6 +69,13 @@ jobs:
           node-version: 22
           cache: npm
 
+      # The lockfile is written by npm 11 - Dependabot's and ours. Node 22 ships
+      # npm 10, and the two do not always agree on what a lockfile has to hold:
+      # an optional peer that is present at the wrong version is fine to npm 11
+      # and "Missing: ... from lock file" to npm 10. That stopped #147 before a
+      # single test ran. The npm that checks the lockfile is the npm that wrote it.
+      - run: npm install -g npm@11
+
       - run: npm ci
 
       - name: The image has to match the dependency

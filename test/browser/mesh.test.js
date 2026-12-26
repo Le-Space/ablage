@@ -625,6 +625,31 @@ test.describe('an empty list says which empty', () => {
   })
 })
 
+test('a relay nobody connected to is not drawn as a device either', async ({ page }) => {
+  /**
+   * Seen on 2026-12-26 in a production build: `…kr8TTrYdwX` and `…E1qTW5pkVh`,
+   * two relays, each with a share button. Heard from the startup list or on
+   * the topic and never connected, so `speaks` was null and the filter let
+   * them through. `watchPeers` marks them now (`relay-peers.test.js`); this is
+   * the list honouring the mark.
+   */
+  await page.goto('/?intro=off')
+  await page.evaluate(() => localStorage.setItem('ablage.relay', 'true'))
+  await page.reload()
+  await expect(page.locator('#by-relay')).toBeVisible({ timeout: 60_000 })
+
+  await page.evaluate(() => window.__showPeersForTest([
+    { peerId: '12D3KooWL9UKRwGWE6GGxANhDZpJNyDphQcfBSApuXE1qTW5pkVh', state: 'heard', speaks: null, relay: true },
+    { peerId: '12D3KooWRelayRelayRelayRelayRelayRelayRelaykr8TTrYdwX', state: 'heard', speaks: null, relay: true },
+    { peerId: '12D3KooWDpJ7As7BWAwRMfu1VU2WCqNjvq387JEYKDBj4kx6nXTA', state: 'heard', speaks: null, relay: false }
+  ]))
+
+  await expect(page.locator('#peer-list li')).toHaveCount(1)
+  await expect(page.locator('#peer-list')).toContainText('4kx6nXTA')
+  await expect(page.locator('#peer-list')).not.toContainText('E1qTW5pkVh')
+  await expect(page.locator('#peer-list')).not.toContainText('kr8TTrYdwX')
+})
+
 test('a device row does not say the same word as the connection line', async ({ page }) => {
   /**
    * They both said "connected", on one card, meaning two different things: the

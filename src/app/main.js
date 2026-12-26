@@ -17,7 +17,7 @@ import '@le-space/libp2p-webrtc-qr/elements'
 import * as Y from 'yjs'
 
 import { createContent } from '../content.js'
-import { findARelay } from '../find-a-relay.js'
+import { findARelay, searchLine } from '../find-a-relay.js'
 import { keyFor } from '../device-key.js'
 import { FIRST_SHARE, ONE_OFF_SHARE, scoped, shares } from './shares.js'
 import { SYNC_PROTOCOL, SYNC_PROTOCOL_FRAMED, createPeer } from '../peer.js'
@@ -258,7 +258,12 @@ function showPeers (heard) {
   // `speaks === null` stays: a peer heard on the meeting place has never been
   // connected to, so its protocols are unknown, and asking is what connects
   // them. Dropping those emptied the list of the very devices it exists for.
-  const found = heard.filter(({ speaks }) => speaks !== false)
+  //
+  // Unless it is known to be a relay. That is how relays still got in: heard
+  // from the startup list or announcing themselves on the topic, never
+  // connected, so `speaks` stayed null - two of them on 2026-12-26, one long
+  // dead. `relay-peers.js` says how one is told apart.
+  const found = heard.filter(({ speaks, relay }) => speaks !== false && relay !== true)
 
   // Whether this device got anywhere at all. Anything connected means a relay
   // answered - it is the first thing this node connects to, and it is in this
@@ -456,6 +461,23 @@ function showReachable () {
     ? t('link.reachable', { count: addresses.length })
     : t('link.notReachable')
   reachableEl.className = addresses.length > 0 ? 'reachable is-reachable' : 'reachable is-waiting'
+}
+
+/**
+ * `relayProbe`, after telling the device list that what it dials is a relay.
+ *
+ * A relay being dialled is in the peer store before identify has said what it
+ * is, and it was drawn as a device with a share button for those seconds.
+ * Measured at 2.5 s in a production build, while the search tried a relay it
+ * had just discovered.
+ */
+function probeRelays () {
+  const probe = relayProbe(peer.node, multiaddr)
+
+  return addresses => {
+    peer.noteRelays(addresses)
+    return probe(addresses)
+  }
 }
 
 function showMyPeer () {
@@ -1315,20 +1337,46 @@ async function start () {
    * promise in `AGENTS.md`.
    */
   if (readRelayOptIn(localStore, RELAY_OPT_IN_KEY)) {
+    /** What the search last reported; null once the line has nothing more to say. */
+    let searched = null
+    /** The words the search put on the line, so a reservation replaces only those. */
+    let said = null
+
+    const saySearch = ({ ours = true } = {}) => {
+      if (searched == null) return
+      // A reservation is not news to somebody mid-pairing. Once the line says
+      // something else, it is no longer the search's to change.
+      if (!ours && stateEl.textContent !== said) return
+
+      const { key, kind } = searchLine(searched, peer.relayAddresses().length > 0)
+
+      said = t(key)
+      setState(said, kind)
+
+      // Said once. After that the line belongs to everything else again.
+      if (key === 'relay.reachable') searched = null
+    }
+
+    // The reservation is told, not asked - the same event `showReachable` uses.
+    peer.watchOwnAddresses(() => saySearch({ ours: false }))
+
     findARelay({
       relayAddresses: () => peer.relayAddresses().length,
       find: () => findReachableRelays({
         baked: bakedRelayAddresses(),
-        probe: relayProbe(peer.node, multiaddr),
+        probe: probeRelays(),
         discover: discoverRelays
       }),
-      dial: address => peer.node.dial(multiaddr(address), { signal: AbortSignal.timeout(20_000) }),
+      dial: address => {
+        peer.noteRelays([address])
+        return peer.node.dial(multiaddr(address), { signal: AbortSignal.timeout(20_000) })
+      },
       remember: addresses => rememberRelays(localStore, RELAY_ADDRESSES_KEY, addresses),
+      // Every state, `found` included - it was the one left out, and the line
+      // said "looking" from then on.
       report: state => {
-        // Only over its own words and the waiting line: this shares the state
-        // line with everything else the app says.
-        if (state === 'looking') setState(t('relay.lookingAgain'), 'waiting')
-        if (state === 'gave-up') setState(t('relay.noneFound'), 'idle')
+        searched = state
+        saySearch()
       }
     }).catch(() => {})
   }
@@ -1510,7 +1558,7 @@ introEl.relay = {
     // silent. Opened for the probe; using one still waits for the next start.
     peer?.allowRelayDials(true)
 
-    const probe = relayProbe(peer.node, multiaddr)
+    const probe = probeRelays()
     let asked = false
 
     return findReachableRelays({

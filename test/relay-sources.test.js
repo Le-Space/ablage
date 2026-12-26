@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { bakedRelayAddresses, recallRelays, relayProbe, rememberRelays, startupRelays } from '../src/relay-sources.js'
+import * as bootstrap from '@le-space/aleph-bootstrap'
+
+import { bakedRelayAddresses, recallRelays, relayAddressesFrom, relayProbe, rememberRelays, startupRelays } from '../src/relay-sources.js'
 
 /**
  * Where a relay address comes from.
@@ -41,6 +43,55 @@ test('the list handed out cannot be edited from outside', async () => {
   bakedRelayAddresses().push('/nonsense')
 
   assert.equal(bakedRelayAddresses().some(a => a === '/nonsense'), false)
+})
+
+/**
+ * Which of the channel's posts count as this app's relay.
+ *
+ * Posts shaped like the channel's, made up here: the fetch is the part not
+ * tested, the choice among what it returns is.
+ */
+
+const NOW = Date.parse('2026-12-26T09:00:00Z')
+
+const post = (registrationId, address, { profile = 'orbitdb-relay', updatedAt = NOW - 60_000 } = {}) => ({
+  content: { registrationId, profile, updatedAt, multiaddrs: [address] }
+})
+
+const LIVE = '/dns4/live.example.test/tcp/443/tls/ws/p2p/12D3KooWPzVBMBW3ZhzMMwFbRfQgwzsV2G5Qj6ySzxeBxi4ZMc8c'
+
+test('a deployed relay is found under its instance suffix', async () => {
+  // How every live relay has registered since deploys got an instance hash.
+  // Compared exactly, this found nothing, and on 2026-12-26 the app and the
+  // deploy both fell back to a relay that no longer existed.
+  const posts = [post(`relay:orbitdb-relay:orbitdb-relay:${'38'.repeat(32)}`, LIVE)]
+
+  assert.deepEqual(relayAddressesFrom(bootstrap, posts, { now: NOW }), [LIVE])
+})
+
+test('and the bare id still counts, as it did before the suffix', async () => {
+  const posts = [post('relay:orbitdb-relay:orbitdb-relay', LIVE)]
+
+  assert.deepEqual(relayAddressesFrom(bootstrap, posts, { now: NOW }), [LIVE])
+})
+
+test('a test rig under the same profile does not', async () => {
+  // E2E relays register under the production profile and outlive their VMs.
+  // A prefix match without the `:` would take `orbitdb-relay-e2e-1` for ours.
+  const posts = [
+    post(`relay:orbitdb-relay:orbitdb-relay-e2e-1:${'ab'.repeat(32)}`, '/dns4/e2e.example.test/tcp/443/tls/ws/p2p/12D3KooWMrTF8QB5tdtVvJ8ceAMs8N6yCzQy2p3Smhkr8TTrYdwX'),
+    post('relay:orbitdb-relay:smoke-orbitdb-relay-1', '/dns4/smoke.example.test/tcp/443/tls/ws/p2p/12D3KooWMrTF8QB5tdtVvJ8ceAMs8N6yCzQy2p3Smhkr8TTrYdwX')
+  ]
+
+  assert.deepEqual(relayAddressesFrom(bootstrap, posts, { now: NOW }), [])
+})
+
+test('nor a registration that stopped refreshing', async () => {
+  // Live relays republish every six hours. One that has not for a day is a
+  // machine that is gone, whatever its id says.
+  const posts = [post(`relay:orbitdb-relay:orbitdb-relay:${'38'.repeat(32)}`, LIVE, { updatedAt: NOW - 24 * 60 * 60 * 1000 })]
+
+  assert.deepEqual(relayAddressesFrom(bootstrap, posts, { now: NOW }), [])
 })
 
 test('the probe reports the address that answered', async () => {

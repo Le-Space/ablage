@@ -1,6 +1,6 @@
 {
   "name": "ablage",
-  "version": "0.1.56",
+  "version": "0.1.57",
   "private": true,
   "type": "module",
   "description": "A folder that stays the same on two devices. No account, nothing in the middle.",
@@ -17,7 +17,7 @@
     "@helia/bitswap": "^4.0.23",
     "@helia/libp2p": "^2.2.1",
     "@helia/unixfs": "^8.0.10",
-    "@le-space/aleph-bootstrap": "^0.9.9",
+    "@le-space/aleph-bootstrap": "^0.12.15",
     "@le-space/libp2p-webrtc-qr": "^0.14.0",
     "@libp2p/bootstrap": "^12.0.33",
     "@libp2p/circuit-relay-v2": "^4.2.14",

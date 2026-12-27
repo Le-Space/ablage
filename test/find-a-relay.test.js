@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { findARelay } from '../src/find-a-relay.js'
+import de from '../src/app/locales/de.js'
+import en from '../src/app/locales/en.js'
+import { findARelay, searchLine } from '../src/find-a-relay.js'
 
 /**
  * Looking again when the relay we started with turns out to be dead.
@@ -136,4 +138,49 @@ test('what it is doing is said out loud', async () => {
   })
 
   assert.deepEqual(said, ['looking', 'found'])
+})
+
+/**
+ * The state line, and the reservation it was not listening for.
+ *
+ * Seen on 2026-12-26: "the relay this build knows did not answer - looking for
+ * another one…" stayed on screen after the reservation landed, right above
+ * "the relay takes calls for this device - 2 addresses…". `found` was
+ * reported, and only `looking` and `gave-up` had anybody listening.
+ */
+
+test('a relay that answered is said, while its reservation is still on the way', () => {
+  assert.deepEqual(searchLine('found', false), { key: 'relay.answered', kind: 'waiting' })
+})
+
+test('and once it takes calls, the line stops looking', () => {
+  assert.deepEqual(searchLine('found', true), { key: 'relay.reachable', kind: 'idle' })
+})
+
+test('a reservation that lands mid-search ends the search on screen too', () => {
+  // The relay this started with was only slow. The channel is still being
+  // asked, and the line has nothing left to look for.
+  assert.deepEqual(searchLine('looking', true), { key: 'relay.reachable', kind: 'idle' })
+})
+
+test('and so does one that lands after the search gave up', () => {
+  // "No relay answered" is false the moment one has.
+  assert.deepEqual(searchLine('gave-up', true), { key: 'relay.reachable', kind: 'idle' })
+  assert.deepEqual(searchLine('gave-up', false), { key: 'relay.noneFound', kind: 'idle' })
+})
+
+test('every line it can choose has words in both languages', () => {
+  // The keys are chosen here rather than written beside a `t(`, so the source
+  // scan in i18n.test.js cannot see them. This is the check it would have made.
+  const lookup = (catalogue, key) => key.split('.').reduce((node, part) => node?.[part], catalogue)
+  const keys = new Set(['looking', 'found', 'gave-up'].flatMap(state =>
+    [false, true].map(reachable => searchLine(state, reachable).key)))
+
+  assert.equal(keys.size, 4)
+
+  for (const key of keys) {
+    for (const [locale, catalogue] of [['en', en], ['de', de]]) {
+      assert.equal(typeof lookup(catalogue, key), 'string', `${locale}: ${key}`)
+    }
+  }
 })

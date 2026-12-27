@@ -199,6 +199,8 @@ export default {
   },
   relay: {
     lookingAgain: 'Das eingebaute Relay hat nicht geantwortet — suche ein anderes…',
+    answered: 'Ein Relay hat geantwortet. Warte auf seine Zusage…',
+    reachable: 'Ein Relay hat zugesagt. Dieses Gerät ist jetzt erreichbar.',
     noneFound: 'Kein Relay hat geantwortet. Geräte finden einander weiterhin über einen gescannten Code.',
     onNextStart: 'Ein Relay wird beim nächsten Öffnen dieser Seite benutzt — die Verbindungseinstellungen stehen fest, sobald die App startet.',
     off: 'Kein Relay. Dieses Gerät ist nur erreichbar, wenn jemand seinen Code scannt.'

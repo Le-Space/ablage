@@ -90,3 +90,29 @@ export async function findARelay ({
   report('gave-up')
   return 'unreachable'
 }
+
+/**
+ * What the state line says about the search.
+ *
+ * `findARelay` stops at a relay that answered a dial. The reservation - what
+ * makes this device callable - comes after that, as `self:peer:update`, and
+ * the line used to hear only the search. So it said "looking for another one…"
+ * for as long as the page stayed open, right above the line saying the relay
+ * was taking calls. `found` was reported and nobody listened.
+ *
+ * Decided from both, then: what the search last said, and whether this node
+ * has a `/p2p-circuit` address yet. The reservation wins whatever the search
+ * said, because it can land while the channel is still being asked, or after
+ * the search gave up on a relay that was only slow.
+ *
+ * @param {'looking' | 'found' | 'gave-up'} state what `findARelay` last reported
+ * @param {boolean} reachable whether this node announces a circuit address
+ * @returns {{ key: string, kind: 'waiting' | 'idle' }}
+ */
+export function searchLine (state, reachable) {
+  if (reachable) return { key: 'relay.reachable', kind: 'idle' }
+  if (state === 'found') return { key: 'relay.answered', kind: 'waiting' }
+  if (state === 'gave-up') return { key: 'relay.noneFound', kind: 'idle' }
+
+  return { key: 'relay.lookingAgain', kind: 'waiting' }
+}

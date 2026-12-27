@@ -12,6 +12,7 @@ import { webSockets } from '@libp2p/websockets'
 import { DEFAULT_RTC_CONFIGURATION, decodePayload, QRSession, QR_TYPE_ANSWER, QR_TYPE_OFFER, webRTCQR } from '@le-space/libp2p-webrtc-qr'
 import { createLibp2p } from 'libp2p'
 
+import { isRelay, relayIdsIn } from './relay-peers.js'
 import { denyDial, relayBootstrapList } from './relay-policy.js'
 import { openSyncStream } from './sync-dial.js'
 
@@ -145,6 +146,144 @@ export const DISCOVERY_TOPICS = [
  */
 export const MAX_IDENTIFY_BYTES = 65_536
 
+/**
+ * Everyone this node has heard of or is connected to, and what is known about
+ * each of them. `peer.watchPeers` is this, on the node `createPeer` made.
+ *
+ * Each entry carries `speaks` - whether it offers the sync protocol, `null`
+ * until identify has said - and `relay`, which `relay-peers.js` explains. A
+ * relay stays in the list rather than being dropped here: the list that has no
+ * device to show still needs to know that a relay answered, and says so.
+ *
+ * Its own function, on a node it is handed, so that a test can give it events
+ * without starting libp2p.
+ *
+ * `knownRelays` are ids the app dials as relays, and `noteRelays` on what this
+ * returns adds more - see `relay-peers.js` for why the events alone leave a
+ * window.
+ *
+ * @param {{
+ *   addEventListener(type: string, listener: (event: any) => void): void,
+ *   getConnections(): Array<{ remotePeer: unknown }>,
+ *   peerStore: { get(peerId: unknown): Promise<{ protocols?: string[], addresses?: Array<{ multiaddr: unknown }> } | undefined> }
+ * }} node
+ * @param {(peers: Array<{ peerId: string, state: 'heard' | 'connected', speaks: boolean | null, relay: boolean }>) => void} onChange
+ * @param {{ knownRelays?: Iterable<string> }} [options]
+ * @returns {{ noteRelays(ids: Iterable<string>): void }}
+ */
+export function watchPeerList (node, onChange, { knownRelays = [] } = {}) {
+  const seen = new Map()
+  /** @type {Map<string, boolean>} peer id -> does it offer the sync protocol */
+  const speaks = new Map()
+  /**
+   * Peer ids known to be relays. Never forgotten on disconnect: a relay that
+   * drops and is heard again on the topic is still a relay, and the
+   * announcement that would say so again may be a while coming.
+   */
+  const relays = new Set(knownRelays)
+
+  const publish = () => onChange([...seen].map(([peerId, state]) => ({
+    peerId,
+    state,
+    speaks: speaks.has(peerId) ? speaks.get(peerId) : null,
+    relay: relays.has(peerId)
+  })))
+
+  const remember = (id, how) => {
+    if (seen.get(id) === how) return
+
+    seen.set(id, how)
+    publish()
+  }
+
+  const forget = id => {
+    speaks.delete(id)
+
+    if (!seen.delete(id)) return
+
+    publish()
+  }
+
+  const heardProtocols = (id, protocols) => {
+    if (protocols == null) return
+
+    const offers = SYNC_PROTOCOLS.some(protocol => protocols.includes(protocol))
+
+    if (speaks.get(id) === offers) return
+
+    speaks.set(id, offers)
+    publish()
+  }
+
+  const heardAbout = (id, what) => {
+    if (relays.has(id) || !isRelay(what)) return
+
+    relays.add(id)
+
+    if (seen.has(id)) publish()
+  }
+
+  /** @param {{ addresses?: Array<{ multiaddr: unknown }> } | undefined} peer */
+  const addressesOf = peer => (peer?.addresses ?? []).map(address => address.multiaddr)
+
+  node.addEventListener('peer:discovery', event => {
+    const id = event.detail.id.toString()
+
+    // Before `remember`, so the row is never drawn for a relay in the first
+    // place - the announcement already carries its addresses.
+    heardAbout(id, { addresses: event.detail.multiaddrs })
+    remember(id, 'heard')
+  })
+  // `peer:discovery` fires once, with whatever the store held at that moment.
+  // Everything learned later - an announcement with addresses, identify's
+  // protocols - arrives here.
+  node.addEventListener('peer:update', event => {
+    const known = event.detail.peer
+
+    heardAbout(known.id.toString(), { addresses: addressesOf(known), protocols: known.protocols })
+  })
+  node.addEventListener('peer:connect', event => remember(event.detail.toString(), 'connected'))
+  node.addEventListener('peer:disconnect', event => forget(event.detail.toString()))
+  node.addEventListener('peer:identify', event => {
+    const id = event.detail.peerId.toString()
+
+    heardAbout(id, { protocols: event.detail.protocols, addresses: event.detail.listenAddrs })
+    heardProtocols(id, event.detail.protocols)
+  })
+
+  // Whatever is already there. A list that only fills on the next event
+  // looks empty for as long as nothing happens, which is most of the time.
+  //
+  // The peer store is asked too: a peer identified before this watcher
+  // existed has its protocols on record and would otherwise wait for an
+  // identify that already happened.
+  for (const connection of node.getConnections()) {
+    const id = connection.remotePeer.toString()
+
+    remember(id, 'connected')
+    node.peerStore.get(connection.remotePeer)
+      .then(known => {
+        heardAbout(id, { addresses: addressesOf(known), protocols: known?.protocols })
+        heardProtocols(id, known?.protocols)
+      }, () => {})
+  }
+
+  return {
+    noteRelays (ids) {
+      let shown = false
+
+      for (const id of ids) {
+        if (relays.has(id)) continue
+
+        relays.add(id)
+        shown ||= seen.has(id)
+      }
+
+      if (shown) publish()
+    }
+  }
+}
+
 export async function createPeer ({
   onSyncStream,
   rtcConfiguration,
@@ -216,6 +355,12 @@ export async function createPeer ({
   let relayWanted = relayOptIn
 
   const relays = relayBootstrapList(relayBootstrapAddrs, relayOptIn)
+
+  // Ids this node dials as relays, for the device list. Seeded with the startup
+  // list, which `bootstrap()` announces whether or not anything answers it.
+  const knownRelays = new Set(relayIdsIn(relays))
+  /** @type {Array<{ noteRelays(ids: Iterable<string>): void }>} */
+  const peerLists = []
   const hasRelay = relays.length > 0
 
   /**
@@ -544,61 +689,20 @@ export async function createPeer ({
     },
 
     watchPeers: onChange => {
-      const seen = new Map()
-      /** @type {Map<string, boolean>} peer id -> does it offer the sync protocol */
-      const speaks = new Map()
+      peerLists.push(watchPeerList(node, onChange, { knownRelays }))
+    },
 
-      const publish = () => onChange([...seen].map(([peerId, state]) => ({
-        peerId,
-        state,
-        speaks: speaks.has(peerId) ? speaks.get(peerId) : null
-      })))
+    /**
+     * These addresses are relays: tell the device list before dialling one.
+     *
+     * Dialled, a relay sits in the peer store with no address until identify
+     * answers, and for those seconds it was a device with a share button.
+     */
+    noteRelays: addresses => {
+      const ids = relayIdsIn(addresses)
 
-      const remember = (id, how) => {
-        if (seen.get(id) === how) return
-
-        seen.set(id, how)
-        publish()
-      }
-
-      const forget = id => {
-        speaks.delete(id)
-
-        if (!seen.delete(id)) return
-
-        publish()
-      }
-
-      const heardProtocols = (id, protocols) => {
-        if (protocols == null) return
-
-        const offers = SYNC_PROTOCOLS.some(protocol => protocols.includes(protocol))
-
-        if (speaks.get(id) === offers) return
-
-        speaks.set(id, offers)
-        publish()
-      }
-
-      node.addEventListener('peer:discovery', event => remember(event.detail.id.toString(), 'heard'))
-      node.addEventListener('peer:connect', event => remember(event.detail.toString(), 'connected'))
-      node.addEventListener('peer:disconnect', event => forget(event.detail.toString()))
-      node.addEventListener('peer:identify', event =>
-        heardProtocols(event.detail.peerId.toString(), event.detail.protocols))
-
-      // Whatever is already there. A list that only fills on the next event
-      // looks empty for as long as nothing happens, which is most of the time.
-      //
-      // The peer store is asked too: a peer identified before this watcher
-      // existed has its protocols on record and would otherwise wait for an
-      // identify that already happened.
-      for (const connection of node.getConnections()) {
-        const id = connection.remotePeer.toString()
-
-        remember(id, 'connected')
-        node.peerStore.get(connection.remotePeer)
-          .then(known => heardProtocols(id, known?.protocols), () => {})
-      }
+      for (const id of ids) knownRelays.add(id)
+      for (const list of peerLists) list.noteRelays(ids)
     },
 
     /**

@@ -201,6 +201,8 @@ export default {
   },
   relay: {
     lookingAgain: 'The relay this build knows did not answer — looking for another one…',
+    answered: 'A relay answered. Waiting for it to agree to take calls…',
+    reachable: 'A relay agreed. This device can be reached now.',
     noneFound: 'No relay answered. Devices can still find each other by scanning a code.',
     onNextStart: 'A relay will be used the next time this page is opened — the connection settings are fixed when the app starts.',
     off: 'No relay. This device can only be reached by somebody scanning its code.'
